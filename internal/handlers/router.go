@@ -4,21 +4,24 @@ import (
 	"log/slog"
 	"net/http"
 
+	"cortes-live/internal/auth"
 	custommw "cortes-live/internal/middleware"
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
-	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redis/go-redis/v9"
 )
 
-// NewRouter monta a árvore de rotas da API (Fase 1: sem autenticação real —
-// ver internal/middleware/usuario.go — auth JWT/OAuth chega na Fase 2).
+// NewRouter monta a árvore de rotas da API.
 func NewRouter(
 	cortesHandler *CortesHandler,
 	videosHandler *VideosHandler,
 	healthHandler *HealthHandler,
-	usuarioPadraoID uuid.UUID,
+	authHandler *AuthHandler,
+	jwtSvc *auth.JWTService,
+	redisClient *redis.Client,
+	rateLimitCortesPorHora int,
 	allowedOrigins []string,
 	logger *slog.Logger,
 ) http.Handler {
@@ -34,20 +37,31 @@ func NewRouter(
 	r.Get("/health", healthHandler.Check)
 	r.Handle("/metrics", promhttp.Handler())
 
+	r.Route("/auth", func(r chi.Router) {
+		r.Post("/registrar", authHandler.Registrar)
+		r.Post("/login", authHandler.Login)
+		r.Post("/refresh", authHandler.Refresh)
+		r.Post("/logout", authHandler.Logout)
+		r.Get("/oauth/google", authHandler.OAuthGoogleIniciar)
+		r.Get("/oauth/twitch", authHandler.OAuthTwitchIniciar)
+		r.Get("/callback", authHandler.OAuthCallback)
+	})
+
 	r.Route("/videos", func(r chi.Router) {
 		r.Post("/info", videosHandler.Info)
 	})
 
 	r.Route("/cortes", func(r chi.Router) {
-		// Shim temporário de usuário — ver comentário em
-		// internal/middleware/usuario.go. Substituir por middleware de JWT
-		// na Fase 2, sem alterar a assinatura dos handlers (eles já lêem o
-		// usuário do contexto via UsuarioIDFromContext).
-		r.Use(custommw.UsuarioAtual(usuarioPadraoID))
+		// Todo /cortes exige JWT válido — substitui o shim temporário da
+		// Fase 1 (removido junto com internal/middleware/usuario.go).
+		r.Use(custommw.JWTAuth(jwtSvc))
 
-		r.Post("/", cortesHandler.Criar)
+		r.With(custommw.RateLimitCortesPorHora(redisClient, rateLimitCortesPorHora, logger)).
+			Post("/", cortesHandler.Criar)
+
 		r.Get("/", cortesHandler.Listar)
 		r.Get("/{id}", cortesHandler.Detalhe)
+		r.Get("/{id}/stream", cortesHandler.Stream)
 		r.Get("/{id}/download", cortesHandler.Download)
 		r.Delete("/{id}", cortesHandler.Deletar)
 	})

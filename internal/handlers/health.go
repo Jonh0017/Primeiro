@@ -22,10 +22,10 @@ type HealthHandler struct {
 	storage     services.Storage
 }
 
-func NewHealthHandler(pool *pgxpool.Pool, redisAddr string, storage services.Storage) *HealthHandler {
+func NewHealthHandler(pool *pgxpool.Pool, redisClient *redis.Client, storage services.Storage) *HealthHandler {
 	return &HealthHandler{
 		pool:        pool,
-		redisClient: redis.NewClient(&redis.Options{Addr: redisAddr}),
+		redisClient: redisClient,
 		storage:     storage,
 	}
 }

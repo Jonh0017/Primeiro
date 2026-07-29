@@ -56,16 +56,12 @@ type Config struct {
 	MaxCorteDuracaoSegundos int
 	WorkerConcurrency       int
 	JobTimeout              time.Duration
+	RateLimitCortesPorHora  int
 
 	// Binários externos invocados via os/exec
 	FFmpegPath   string
 	YtDlpPath    string
 	WhisperModel string
-
-	// Shim temporário da Fase 1: ainda não existe autenticação (Fase 2),
-	// então associamos todo corte criado sem JWT a este usuário "sistema".
-	// Removido assim que o middleware de auth substituir o header X-User-Id.
-	UsuarioPadraoID string
 }
 
 // Load lê o .env (se existir; em produção as env vars reais prevalecem) e
@@ -99,8 +95,6 @@ func Load() (*Config, error) {
 		FFmpegPath:   getEnvDefault("FFMPEG_PATH", "ffmpeg"),
 		YtDlpPath:    getEnvDefault("YTDLP_PATH", "yt-dlp"),
 		WhisperModel: getEnvDefault("WHISPER_MODEL", "base"),
-
-		UsuarioPadraoID: getEnvDefault("USUARIO_PADRAO_ID", "00000000-0000-0000-0000-000000000001"),
 	}
 
 	var err error
@@ -112,6 +106,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.WorkerConcurrency, err = strconv.Atoi(getEnvDefault("WORKER_CONCURRENCY", "3")); err != nil {
 		return nil, fmt.Errorf("config: WORKER_CONCURRENCY inválido: %w", err)
+	}
+	if cfg.RateLimitCortesPorHora, err = strconv.Atoi(getEnvDefault("RATE_LIMIT_CORTES_POR_HORA", "10")); err != nil {
+		return nil, fmt.Errorf("config: RATE_LIMIT_CORTES_POR_HORA inválido: %w", err)
 	}
 	jobTimeoutSec, err := strconv.Atoi(getEnvDefault("JOB_TIMEOUT_SECONDS", "600"))
 	if err != nil {
@@ -136,6 +133,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.MinioAccessKey == "" || cfg.MinioSecretKey == "" {
 		return nil, fmt.Errorf("config: MINIO_ACCESS_KEY e MINIO_SECRET_KEY são obrigatórias")
+	}
+	if cfg.JWTSecret == "" || cfg.JWTRefreshSecret == "" {
+		return nil, fmt.Errorf("config: JWT_SECRET e JWT_REFRESH_SECRET são obrigatórias (Fase 2: autenticação)")
 	}
 
 	return cfg, nil

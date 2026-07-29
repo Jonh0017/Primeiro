@@ -17,14 +17,17 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // CortesHandler implementa os endpoints de /cortes descritos no contrato da API.
 type CortesHandler struct {
 	cortesRepo         *db.CortesRepository
+	usuariosRepo       *db.UsuariosRepository
 	queueClient        *queue.Client
 	downloadSvc        *services.DownloadService
 	storage            services.Storage
+	pool               *pgxpool.Pool // usado só pelo SSE (LISTEN/NOTIFY) — ver cortes_stream.go
 	maxDuracaoSegundos int
 	jobTimeout         time.Duration
 	logger             *slog.Logger
@@ -32,18 +35,22 @@ type CortesHandler struct {
 
 func NewCortesHandler(
 	cortesRepo *db.CortesRepository,
+	usuariosRepo *db.UsuariosRepository,
 	queueClient *queue.Client,
 	downloadSvc *services.DownloadService,
 	storage services.Storage,
+	pool *pgxpool.Pool,
 	maxDuracaoSegundos int,
 	jobTimeout time.Duration,
 	logger *slog.Logger,
 ) *CortesHandler {
 	return &CortesHandler{
 		cortesRepo:         cortesRepo,
+		usuariosRepo:       usuariosRepo,
 		queueClient:        queueClient,
 		downloadSvc:        downloadSvc,
 		storage:            storage,
+		pool:               pool,
 		maxDuracaoSegundos: maxDuracaoSegundos,
 		jobTimeout:         jobTimeout,
 		logger:             logger,
@@ -102,6 +109,18 @@ func (h *CortesHandler) Criar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	usuario, err := h.usuariosRepo.BuscarPorID(ctx, usuarioID)
+	if err != nil {
+		h.logger.Error("falha ao buscar usuário autenticado", "erro", err)
+		respond.Erro(w, http.StatusInternalServerError, "erro_interno", "não foi possível validar sua conta")
+		return
+	}
+	if usuario.CotaUsada >= usuario.CotaMensal {
+		respond.Erro(w, http.StatusForbidden, "cota_excedida",
+			"você atingiu o limite de cortes do seu plano neste período")
+		return
+	}
+
 	plataforma, err := services.DetectarPlataforma(req.VideoURL)
 	if err != nil {
 		respond.Erro(w, http.StatusUnprocessableEntity, "url_invalida", err.Error())
@@ -155,6 +174,15 @@ func (h *CortesHandler) Criar(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("falha ao enfileirar corte", "corte_id", corte.ID, "erro", err)
 		respond.Erro(w, http.StatusInternalServerError, "erro_interno", "não foi possível iniciar o processamento")
 		return
+	}
+
+	// Incrementa a cota após o job estar criado e enfileirado com sucesso.
+	// Não é atômico com a criação do corte (duas escritas separadas) — uma
+	// falha aqui não desfaz o job, só deixa a cota levemente desatualizada.
+	// Aceitável para o MVP; uma versão mais rígida envolveria uma
+	// transação cobrindo os dois repositórios.
+	if err := h.usuariosRepo.IncrementarCotaUsada(ctx, usuarioID); err != nil {
+		h.logger.Warn("falha ao incrementar cota usada", "usuario_id", usuarioID, "erro", err)
 	}
 
 	respond.JSON(w, http.StatusAccepted, criarCorteResponse{

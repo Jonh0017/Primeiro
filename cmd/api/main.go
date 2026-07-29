@@ -1,6 +1,6 @@
-// cmd/api inicializa o servidor HTTP: valida requisições, persiste jobs e
-// enfileira o processamento — nunca processa vídeo de forma síncrona aqui
-// (isso é responsabilidade exclusiva do cmd/worker).
+// cmd/api inicializa o servidor HTTP: autentica, valida requisições,
+// persiste jobs e enfileira o processamento — nunca processa vídeo de
+// forma síncrona aqui (isso é responsabilidade exclusiva do cmd/worker).
 package main
 
 import (
@@ -11,13 +11,14 @@ import (
 	"syscall"
 	"time"
 
+	"cortes-live/internal/auth"
 	"cortes-live/internal/config"
 	"cortes-live/internal/db"
 	"cortes-live/internal/handlers"
 	"cortes-live/internal/queue"
 	"cortes-live/internal/services"
 
-	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"log/slog"
 )
 
@@ -46,13 +47,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	usuarioPadraoID, err := uuid.Parse(cfg.UsuarioPadraoID)
-	if err != nil {
-		logger.Error("USUARIO_PADRAO_ID inválido", "erro", err)
-		os.Exit(1)
-	}
+	// Cliente Redis compartilhado entre health check e rate limiting —
+	// evita abrir duas pools de conexão para o mesmo Redis.
+	redisClient := redis.NewClient(&redis.Options{Addr: cfg.RedisURL})
+	defer func() {
+		if err := redisClient.Close(); err != nil {
+			logger.Warn("falha ao fechar cliente redis", "erro", err)
+		}
+	}()
 
 	cortesRepo := db.NewCortesRepository(pool)
+	usuariosRepo := db.NewUsuariosRepository(pool)
+	refreshRepo := db.NewRefreshTokensRepository(pool)
 	downloadSvc := services.NewDownloadService(cfg.YtDlpPath, logger)
 
 	queueClient := queue.NewClient(cfg.RedisURL)
@@ -62,19 +68,43 @@ func main() {
 		}
 	}()
 
-	cortesHandler := handlers.NewCortesHandler(cortesRepo, queueClient, downloadSvc, storage, cfg.MaxCorteDuracaoSegundos, cfg.JobTimeout, logger)
-	videosHandler := handlers.NewVideosHandler(downloadSvc, logger)
-	healthHandler := handlers.NewHealthHandler(pool, cfg.RedisURL, storage)
+	jwtSvc := auth.NewJWTService(cfg.JWTSecret, cfg.JWTAccessTTL)
 
-	router := handlers.NewRouter(cortesHandler, videosHandler, healthHandler, usuarioPadraoID, cfg.CORSAllowedOrigins, logger)
+	// Provedores OAuth ficam nil quando as credenciais não estão
+	// configuradas — os endpoints correspondentes respondem 503 em vez de
+	// impedir o boot da API (útil em dev, onde nem sempre se tem app OAuth
+	// cadastrado no Google/Twitch).
+	var googleProvider auth.Provider
+	if cfg.GoogleOAuthID != "" && cfg.GoogleOAuthSecret != "" {
+		googleProvider = auth.NewGoogleProvider(cfg.GoogleOAuthID, cfg.GoogleOAuthSecret, cfg.OAuthRedirectURL)
+	}
+	var twitchProvider auth.Provider
+	if cfg.TwitchOAuthID != "" && cfg.TwitchOAuthSecret != "" {
+		twitchProvider = auth.NewTwitchProvider(cfg.TwitchOAuthID, cfg.TwitchOAuthSecret, cfg.OAuthRedirectURL)
+	}
+
+	// JWT_REFRESH_SECRET assina o `state` do OAuth (proteção CSRF), não os
+	// refresh tokens em si (esses são opacos — ver internal/auth/refresh.go).
+	// Usar um segredo diferente do JWT_SECRET (que assina os access tokens)
+	// limita o dano se um dos dois vazar.
+	authHandler := handlers.NewAuthHandler(usuariosRepo, refreshRepo, jwtSvc, cfg.JWTRefreshTTL, []byte(cfg.JWTRefreshSecret), googleProvider, twitchProvider, logger)
+	cortesHandler := handlers.NewCortesHandler(cortesRepo, usuariosRepo, queueClient, downloadSvc, storage, pool, cfg.MaxCorteDuracaoSegundos, cfg.JobTimeout, logger)
+	videosHandler := handlers.NewVideosHandler(downloadSvc, logger)
+	healthHandler := handlers.NewHealthHandler(pool, redisClient, storage)
+
+	router := handlers.NewRouter(cortesHandler, videosHandler, healthHandler, authHandler, jwtSvc, redisClient, cfg.RateLimitCortesPorHora, cfg.CORSAllowedOrigins, logger)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		// Sem WriteTimeout: GET /cortes/{id}/stream (SSE) mantém a conexão
+		// aberta por minutos enquanto o corte processa. Um WriteTimeout
+		// fixo cortaria esse stream no meio. A proteção contra handlers
+		// travados fica por conta do context.Context de cada requisição
+		// (cancelado quando o cliente desconecta) e do JobTimeout no worker.
+		IdleTimeout: 60 * time.Second,
 	}
 
 	go func() {
