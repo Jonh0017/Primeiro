@@ -1,0 +1,28 @@
+# Segredos locais
+.env
+
+# Binários compilados
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Ferramentas locais baixadas manualmente (ver scripts/setup-windows.ps1)
+/tools/
+
+# Artefatos de teste
+*.test
+*.out
+coverage.*
+
+# Dependências do frontend (Fase 3)
+web/node_modules/
+web/dist/
+
+# IDE / SO
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

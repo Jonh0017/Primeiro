@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS logs_processamento;
+DROP TABLE IF EXISTS cortes;
+DROP TABLE IF EXISTS usuarios;
