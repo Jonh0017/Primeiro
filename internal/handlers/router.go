@@ -54,16 +54,21 @@ func NewRouter(
 	r.Route("/cortes", func(r chi.Router) {
 		// Todo /cortes exige JWT válido — substitui o shim temporário da
 		// Fase 1 (removido junto com internal/middleware/usuario.go).
-		r.Use(custommw.JWTAuth(jwtSvc))
+		//
+		// Aplicado por rota (não via r.Use no grupo inteiro) porque
+		// /{id}/stream precisa da variante que também aceita o token via
+		// query param (EventSource não manda headers customizados) — as
+		// demais rotas continuam exigindo só o header Authorization.
+		autenticado := custommw.JWTAuth(jwtSvc, false)
+		autenticadoParaLinkDireto := custommw.JWTAuth(jwtSvc, true)
+		limitado := custommw.RateLimitCortesPorHora(redisClient, rateLimitCortesPorHora, logger)
 
-		r.With(custommw.RateLimitCortesPorHora(redisClient, rateLimitCortesPorHora, logger)).
-			Post("/", cortesHandler.Criar)
-
-		r.Get("/", cortesHandler.Listar)
-		r.Get("/{id}", cortesHandler.Detalhe)
-		r.Get("/{id}/stream", cortesHandler.Stream)
-		r.Get("/{id}/download", cortesHandler.Download)
-		r.Delete("/{id}", cortesHandler.Deletar)
+		r.With(autenticado, limitado).Post("/", cortesHandler.Criar)
+		r.With(autenticado).Get("/", cortesHandler.Listar)
+		r.With(autenticado).Get("/{id}", cortesHandler.Detalhe)
+		r.With(autenticadoParaLinkDireto).Get("/{id}/stream", cortesHandler.Stream)
+		r.With(autenticadoParaLinkDireto).Get("/{id}/download", cortesHandler.Download)
+		r.With(autenticado).Delete("/{id}", cortesHandler.Deletar)
 	})
 
 	return r

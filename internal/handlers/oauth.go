@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/url"
 
 	"cortes-live/internal/auth"
 	"cortes-live/internal/handlers/respond"
@@ -38,10 +40,11 @@ func (h *AuthHandler) iniciarOAuth(w http.ResponseWriter, r *http.Request, nomeP
 // internal/auth/state.go) carrega qual dos dois originou o fluxo, então
 // o contrato da API usa uma única rota GET /auth/callback, como pedido.
 //
-// Como a Fase 3 (frontend) ainda não existe, a resposta aqui é o JSON com
-// os tokens diretamente (200), em vez de um redirect para uma página do
-// frontend com os tokens — trocar isso por um redirect é a única mudança
-// necessária quando o frontend chegar.
+// Ao concluir, redireciona para "{FRONTEND_URL}/oauth/callback#data=...",
+// com os tokens no *fragmento* da URL (depois do #), não na query string:
+// fragmentos nunca são enviados ao servidor em requisições HTTP nem
+// aparecem em logs de acesso — só o JavaScript do frontend, já carregado
+// no navegador, consegue lê-los (via window.location.hash).
 func (h *AuthHandler) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -94,5 +97,13 @@ func (h *AuthHandler) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respond.JSON(w, http.StatusOK, resp)
+	dados, err := json.Marshal(resp)
+	if err != nil {
+		h.logger.Error("falha ao serializar tokens do oauth", "erro", err)
+		respond.Erro(w, http.StatusInternalServerError, "erro_interno", "não foi possível concluir o login")
+		return
+	}
+
+	destino := h.frontendURL + "/oauth/callback#data=" + url.QueryEscape(string(dados))
+	http.Redirect(w, r, destino, http.StatusFound)
 }

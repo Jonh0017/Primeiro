@@ -25,6 +25,7 @@ type AuthHandler struct {
 	jwtSvc       *auth.JWTService
 	refreshTTL   time.Duration
 	stateSecret  []byte
+	frontendURL  string
 
 	// nil quando as credenciais do provedor não estão configuradas
 	// (GOOGLE_OAUTH_ID/SECRET, TWITCH_OAUTH_ID/SECRET vazios) — o endpoint
@@ -41,6 +42,7 @@ func NewAuthHandler(
 	jwtSvc *auth.JWTService,
 	refreshTTL time.Duration,
 	stateSecret []byte,
+	frontendURL string,
 	googleProvider auth.Provider,
 	twitchProvider auth.Provider,
 	logger *slog.Logger,
@@ -51,6 +53,7 @@ func NewAuthHandler(
 		jwtSvc:         jwtSvc,
 		refreshTTL:     refreshTTL,
 		stateSecret:    stateSecret,
+		frontendURL:    frontendURL,
 		googleProvider: googleProvider,
 		twitchProvider: twitchProvider,
 		logger:         logger,

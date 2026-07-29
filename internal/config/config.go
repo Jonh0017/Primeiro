@@ -45,6 +45,10 @@ type Config struct {
 	TwitchOAuthSecret string
 	OAuthRedirectURL  string
 
+	// URL do frontend (Fase 3): para onde GET /auth/callback redireciona
+	// depois do login social, com os tokens no fragmento da URL.
+	FrontendURL string
+
 	// Storage (MinIO em dev, compatível com S3 em prod via mesma interface)
 	MinioEndpoint  string
 	MinioAccessKey string
@@ -86,6 +90,7 @@ func Load() (*Config, error) {
 		TwitchOAuthID:     os.Getenv("TWITCH_OAUTH_ID"),
 		TwitchOAuthSecret: os.Getenv("TWITCH_OAUTH_SECRET"),
 		OAuthRedirectURL:  getEnvDefault("OAUTH_REDIRECT_URL", "http://localhost:8080/auth/callback"),
+		FrontendURL:       getEnvDefault("FRONTEND_URL", "http://localhost:5173"),
 
 		MinioEndpoint:  getEnvDefault("MINIO_ENDPOINT", "localhost:9000"),
 		MinioAccessKey: os.Getenv("MINIO_ACCESS_KEY"),

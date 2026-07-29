@@ -1,16 +1,15 @@
-# Cortes de Live — Fases 1 e 2
+# Cortes de Live — Fases 1, 2 e 3
 
 Plataforma para gerar cortes de lives/VODs do YouTube e da Twitch. Este
-repositório contém as **Fases 1 e 2**: API HTTP, worker assíncrono,
+repositório contém as **Fases 1, 2 e 3**: API HTTP, worker assíncrono,
 pipeline yt-dlp + ffmpeg, fila via Redis/asynq, persistência em
 PostgreSQL, storage de objetos via MinIO, autenticação JWT + OAuth
-(Google/Twitch), cotas por plano, rate limiting e progresso em tempo real
-via SSE.
+(Google/Twitch), cotas por plano, rate limiting, progresso em tempo real
+via SSE e um frontend React + TypeScript + Vite completo (login, preview
+com player embutido + seleção visual do trecho, histórico, download).
 
-> Formatos vertical/quadrado, thumbnail e metadados de vídeo já saíram na
-> Fase 1, adiantados em relação ao escopo original. O que falta agora:
-> frontend React (Fase 3), legendas automáticas, marca d'água, múltiplos
-> workers e billing (Fase 4) — ver [Roadmap](#roadmap).
+> O que falta agora: legendas automáticas (Whisper), marca d'água,
+> múltiplos workers e billing (Fase 4) — ver [Roadmap](#roadmap).
 
 ## Sumário
 - [Arquitetura e decisões técnicas](#arquitetura-e-decisões-técnicas)
@@ -22,7 +21,7 @@ via SSE.
 - [Testes](#testes)
 - [Limitações conhecidas](#limitações-conhecidas)
 - [Avisos legais e de privacidade](#avisos-legais-e-de-privacidade)
-- [Roadmap (Fases 3 e 4)](#roadmap)
+- [Roadmap (Fase 4)](#roadmap)
 
 ## Arquitetura e decisões técnicas
 
@@ -54,6 +53,13 @@ Decisões e por quê:
 | **SSE via Postgres LISTEN/NOTIFY** (trigger `AFTER UPDATE` em `cortes`) | Polling da API no banco | Qualquer `UPDATE` em `cortes` — do worker, de um script administrativo, do que for — dispara a notificação automaticamente. O handler HTTP só dá `LISTEN` e filtra pelo id; o worker não sabe nada sobre SSE. |
 | **Rate limit no Redis** (contador por hora, por usuário) | Rate limit em memória do processo | A API pode rodar em múltiplas réplicas atrás de um load balancer; um contador em memória local seria furado trivialmente (cada réplica conta do zero). |
 | `url_video_final`/`url_thumbnail` guardam a **chave do objeto**, não uma URL assinada | Persistir a presigned URL | Presigned URLs expiram; a API gera a URL assinada sob demanda em `GET /cortes/{id}/download`. |
+| **Tailwind CSS** no frontend | Component library (MUI/Chakra) | Utilitário, sem uma segunda camada de componentes pra manter em sincronia com o design; suficiente pro tamanho atual da UI. |
+| **TanStack Query** para estado de servidor | Redux/Context manual | Cache, retry e invalidação de queries "de graça" — o estado que realmente precisa de gerência manual (sessão) já fica isolado no `AuthContext`. |
+| `fetch` nativo em vez de axios | axios | Um wrapper fino (`api/client.ts`) com refresh automático de token no 401 cobre o que era necessário sem mais uma dependência. |
+| Access token só em memória; refresh token em `localStorage` | Ambos em localStorage / cookies httpOnly | Meio-termo pragmático: refresh token em cookie httpOnly seria mais resistente a XSS, mas exigiria o backend emitir `Set-Cookie` em vez de JSON — mudança maior, deixada como hardening futuro (ver README do frontend). |
+| Token do SSE/download via `?access_token=` (só nessas 2 rotas) | Exigir header em tudo | `EventSource` e navegação direta (`<a href>`) não permitem headers customizados — é a limitação da plataforma, não uma escolha de design; por isso o fallback é opt-in por rota, não global (ver `internal/middleware/jwtauth.go`). |
+| Player embutido real (YouTube IFrame API / Twitch Embed) para o preview | Slider numérico sem embed | Mais fiel ao produto final ("seleciona visualmente o trecho"), ao custo de integrar duas APIs de embed diferentes — decisão tomada com o usuário. |
+| Tokens do OAuth no **fragmento** da URL de redirect (`#data=...`) | Query string | Fragmentos não são enviados ao servidor nem aparecem em log de acesso/proxy — só o JS já carregado no navegador consegue ler via `window.location.hash`. |
 
 ## Ambiente de execução escolhido
 
@@ -70,6 +76,7 @@ desenvolvimento do dia a dia aqui é nativo.
 | Dependência | Como obter no Windows |
 |---|---|
 | Go 1.22+ | `winget install GoLang.Go` |
+| Node.js 20+ (frontend) | `winget install OpenJS.NodeJS.LTS` |
 | Git | `winget install Git.Git` |
 | PostgreSQL 15+ | `winget install PostgreSQL.PostgreSQL.15` |
 | Redis-compatível | [Memurai](https://www.memurai.com/) (drop-in, tem edição gratuita) ou Redis via WSL2 |
@@ -111,7 +118,20 @@ psql -U postgres -c "CREATE DATABASE cortes_live;"
 .\scripts\run-worker.ps1
 ```
 
-### 5. Testar o fluxo ponta a ponta
+### 5. Subir o frontend (terceiro terminal)
+
+```powershell
+cd web
+npm install
+npm run dev      # http://localhost:5173
+```
+
+Abra `http://localhost:5173`, crie uma conta (ou entre com Google/Twitch,
+se configurado), cole a URL de um vídeo, selecione o trecho no player,
+escolha o formato e crie o corte — o progresso aparece em tempo real
+(SSE) na página do corte. Detalhes do frontend em [web/README.md](web/README.md).
+
+### 6. Ou testar só a API via curl, sem o frontend
 
 ```powershell
 # 1) Criar conta:
@@ -188,7 +208,7 @@ Rotas protegidas exigem `Authorization: Bearer <access_token>`.
 
 #### `GET /auth/callback?code=&state=`
 Callback único para os dois provedores (o `state` assinado carrega qual deles).
-- **200**: mesmo formato de tokens do registrar/login (ainda não há frontend para redirecionar — Fase 3 troca isso por um redirect)
+- **302**: redireciona para `{FRONTEND_URL}/oauth/callback#data=<tokens em JSON>` — o frontend lê o fragmento e completa o login (ver `web/src/pages/OAuthCallbackPage.tsx`)
 - **400** `code_ausente` / `state_invalido` / `provider_desconhecido` · **422** `oauth_falhou`
 
 ### Vídeos e cortes
@@ -217,9 +237,12 @@ Callback único para os dois provedores (o `state` assinado carrega qual deles).
 Server-Sent Events. Envia o estado atual imediatamente e depois um evento
 `status` a cada mudança (via Postgres `LISTEN`/`NOTIFY`), até `concluido`
 ou `erro`. Heartbeat (`: heartbeat`) a cada 20s para atravessar proxies.
+Aceita o token via `?access_token=` além do header (`EventSource` não
+manda headers customizados).
 
 #### `GET /cortes/{id}/download` 🔒
 - **302** redireciona para URL assinada (15 min) · **404** / **409** `corte_nao_concluido`
+- Também aceita `?access_token=` (o frontend usa um `<a href>` normal em vez de fetch, pra não lidar com CORS ao seguir o redirect)
 
 #### `DELETE /cortes/{id}` 🔒
 - **204** · **404** `corte_nao_encontrado`
@@ -251,9 +274,10 @@ mocká-la em testes de handler no futuro, se necessário.
 
 - Incremento de cota (`cota_usada`) não é atômico com a criação do corte (duas escritas separadas) — ver comentário em `internal/handlers/cortes.go`.
 - Sem reset mensal automático de `cota_usada` (fica para um job periódico na Fase 4).
-- `com_legenda`/`com_marca_dagua` são recusados com `422` (Fase 4) em vez de silenciosamente ignorados.
-- `GET /auth/callback` responde os tokens em JSON puro por não haver frontend ainda — vira um redirect na Fase 3.
+- `com_legenda`/`com_marca_dagua` são recusados com `422` (Fase 4) em vez de silenciosamente ignorados — e por isso nem aparecem no formulário do frontend.
 - Sem "logout de todos os dispositivos" (só revoga o refresh token informado).
+- Frontend sem testes automatizados (Vitest/Testing Library) — ver `web/README.md`.
+- Reenquadramento manual do crop vertical/quadrado (mover o foco do corte) ainda não existe no frontend — o crop é sempre centralizado (aplicado no worker, ver `internal/services/ffmpeg.go`).
 
 ## Avisos legais e de privacidade
 
@@ -269,5 +293,4 @@ mocká-la em testes de handler no futuro, se necessário.
 
 ## Roadmap
 
-- **Fase 3**: Frontend React + TypeScript + Vite (player, timeline de seleção visual, tela de login, histórico, download); trocar o retorno JSON de `GET /auth/callback` por um redirect para o frontend.
-- **Fase 4**: Legendas automáticas (Whisper), marca d'água, múltiplos workers, exclusão de conta (LGPD), reset mensal de cota via cron, limpeza automática de clipes expirados, planos/billing.
+- **Fase 4**: Legendas automáticas (Whisper), marca d'água, reenquadramento manual do crop no frontend, múltiplos workers, exclusão de conta (LGPD), reset mensal de cota via cron, limpeza automática de clipes expirados, planos/billing, testes automatizados de frontend.
