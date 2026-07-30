@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cortes-live-api
+  namespace: cortes-live
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cortes-live-api
+  template:
+    metadata:
+      labels:
+        app: cortes-live-api
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/seu-usuario/cortes-live-api:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: cortes-live-config
+            - secretRef:
+                name: cortes-live-secrets
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"

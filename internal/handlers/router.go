@@ -19,6 +19,7 @@ func NewRouter(
 	videosHandler *VideosHandler,
 	healthHandler *HealthHandler,
 	authHandler *AuthHandler,
+	billingHandler *BillingHandler,
 	jwtSvc *auth.JWTService,
 	redisClient *redis.Client,
 	rateLimitCortesPorHora int,
@@ -69,6 +70,12 @@ func NewRouter(
 		r.With(autenticadoParaLinkDireto).Get("/{id}/stream", cortesHandler.Stream)
 		r.With(autenticadoParaLinkDireto).Get("/{id}/download", cortesHandler.Download)
 		r.With(autenticado).Delete("/{id}", cortesHandler.Deletar)
+	})
+
+	r.Route("/billing", func(r chi.Router) {
+		r.Use(custommw.JWTAuth(jwtSvc, false))
+		r.Get("/plano", billingHandler.Consultar)
+		r.Post("/upgrade", billingHandler.Upgrade)
 	})
 
 	return r

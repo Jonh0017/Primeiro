@@ -54,6 +54,7 @@ type Corte struct {
 	MensagemErro         *string
 	URLVideoFinal        *string
 	URLThumbnail         *string
+	URLLegenda           *string
 	TamanhoBytes         *int64
 	TempoProcessamentoMs *int64
 	CriadoEm             time.Time

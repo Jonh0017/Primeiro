@@ -1,15 +1,15 @@
-# Cortes de Live — Fases 1, 2 e 3
+# Cortes de Live — Fases 1, 2, 3 e 4
 
 Plataforma para gerar cortes de lives/VODs do YouTube e da Twitch. Este
-repositório contém as **Fases 1, 2 e 3**: API HTTP, worker assíncrono,
-pipeline yt-dlp + ffmpeg, fila via Redis/asynq, persistência em
-PostgreSQL, storage de objetos via MinIO, autenticação JWT + OAuth
-(Google/Twitch), cotas por plano, rate limiting, progresso em tempo real
-via SSE e um frontend React + TypeScript + Vite completo (login, preview
-com player embutido + seleção visual do trecho, histórico, download).
-
-> O que falta agora: legendas automáticas (Whisper), marca d'água,
-> múltiplos workers e billing (Fase 4) — ver [Roadmap](#roadmap).
+repositório contém as **quatro fases do escopo original**: API HTTP,
+worker assíncrono, pipeline yt-dlp + ffmpeg, fila via Redis/asynq,
+persistência em PostgreSQL, storage de objetos via MinIO, autenticação
+JWT + OAuth (Google/Twitch), cotas por plano, rate limiting, progresso em
+tempo real via SSE, frontend React + TypeScript + Vite completo, legendas
+automáticas (whisper.cpp), marca d'água, suporte a múltiplos workers,
+métricas Prometheus do pipeline, limpeza periódica automática e a
+infraestrutura de planos (sem gateway de pagamento real — ver
+[Limitações conhecidas](#limitações-conhecidas)).
 
 ## Sumário
 - [Arquitetura e decisões técnicas](#arquitetura-e-decisões-técnicas)
@@ -21,7 +21,7 @@ com player embutido + seleção visual do trecho, histórico, download).
 - [Testes](#testes)
 - [Limitações conhecidas](#limitações-conhecidas)
 - [Avisos legais e de privacidade](#avisos-legais-e-de-privacidade)
-- [Roadmap (Fase 4)](#roadmap)
+- [Roadmap (além do escopo original)](#roadmap)
 
 ## Arquitetura e decisões técnicas
 
@@ -60,6 +60,18 @@ Decisões e por quê:
 | Token do SSE/download via `?access_token=` (só nessas 2 rotas) | Exigir header em tudo | `EventSource` e navegação direta (`<a href>`) não permitem headers customizados — é a limitação da plataforma, não uma escolha de design; por isso o fallback é opt-in por rota, não global (ver `internal/middleware/jwtauth.go`). |
 | Player embutido real (YouTube IFrame API / Twitch Embed) para o preview | Slider numérico sem embed | Mais fiel ao produto final ("seleciona visualmente o trecho"), ao custo de integrar duas APIs de embed diferentes — decisão tomada com o usuário. |
 | Tokens do OAuth no **fragmento** da URL de redirect (`#data=...`) | Query string | Fragmentos não são enviados ao servidor nem aparecem em log de acesso/proxy — só o JS já carregado no navegador consegue ler via `window.location.hash`. |
+| **whisper.cpp como binário externo** (os/exec, mesmo padrão de ffmpeg/yt-dlp) | API paga (OpenAI Whisper API) | Não amarra o projeto a uma conta/cobrança por minuto transcrito; roda 100% local, consistente com o resto do pipeline. Custo: usuário precisa instalar o binário + baixar um modelo (ver `.env.example`). |
+| Legenda em **segunda passada de encode** (transcreve o clipe já cortado, depois queima) | Transcrever o vídeo original antes de cortar | Os timestamps do `.srt` precisam ser relativos ao clipe final, não ao vídeo original — só dá pra gerar depois que o corte existe. |
+| Marca d'água aplicada na **mesma passada** do crop (`filter_complex` com overlay) | Passada separada, como a legenda | Overlay não depende de nenhum processamento posterior (diferente da legenda, que depende da transcrição) — combinar tudo num único encode evita gravar/ler o arquivo intermediário à toa. |
+| **Sem gateway de pagamento real** em `/billing` | Integrar Stripe/Mercado Pago | Exigiria credenciais reais e testes ponta a ponta que não são possíveis neste ambiente — decisão tomada explicitamente com o usuário. O endpoint troca `plano`/`cota_mensal` direto, como um webhook de pagamento confirmado faria depois. |
+| **Múltiplos workers via réplicas de processo**, não sharding manual | Particionar a fila por worker | asynq já distribui as tasks do Redis entre quantos processos estiverem consumindo — escalar é só rodar mais um `cmd/worker` (localmente, `docker compose up --scale worker=N`, ou `replicas` no k8s), sem nenhuma mudança de código. |
+| Limpeza periódica como **goroutine com ticker dentro do próprio worker** | Cron job / processo separado | Menos uma peça de infraestrutura pra operar (não precisa de um `cron` do SO nem de um `CronJob` do k8s à parte) — o worker já é o processo de longa duração natural para isso. Reavaliar se a limpeza precisar de uma cadência muito diferente da razoável para um worker (ex.: uma vez por semana num horário fixo). |
+
+> Nota sobre "múltiplos workers": a arquitetura já suportava isso desde a
+> Fase 1 (é uma fila Redis clássica, sem estado compartilhado entre
+> consumidores) — o que a Fase 4 adiciona de fato é a documentação/prática
+> disso (`docker compose --scale`, manifests k8s com `replicas: 3`) e as
+> métricas Prometheus para observar o pipeline através de várias réplicas.
 
 ## Ambiente de execução escolhido
 
@@ -83,9 +95,13 @@ desenvolvimento do dia a dia aqui é nativo.
 | MinIO | Baixe `minio.exe` em https://min.io/download e rode `minio.exe server C:\minio-data` |
 | ffmpeg | `winget install Gyan.FFmpeg` |
 | yt-dlp | `winget install yt-dlp.yt-dlp` |
+| whisper.cpp (opcional, só p/ legendas) | Baixe/compile em https://github.com/ggml-org/whisper.cpp e um modelo (ex.: `ggml-base.bin`) |
 
 Rode `.\scripts\check-deps.ps1` a qualquer momento para diagnosticar o que
-falta.
+falta. whisper.cpp e a marca d'água (um PNG seu) são opcionais — sem
+`WHISPER_MODEL_PATH`/`WATERMARK_PATH` configurados no `.env`,
+`com_legenda`/`com_marca_dagua` são recusados com `422` na criação do
+corte em vez de deixar o job falhar depois no worker.
 
 ### 2. Configurar
 
@@ -165,10 +181,29 @@ docker compose up --build
 ```
 
 Sobe `postgres`, `redis`, `minio`, roda as migrations (serviço `migrate`,
-que termina sozinho) e então `api` (porta 8080) e `worker`. Lembre-se de
-definir `JWT_SECRET`/`JWT_REFRESH_SECRET` reais no `docker-compose.yml`
-(ou via um `.env` referenciado por ele) antes de subir em qualquer
-ambiente compartilhado.
+que termina sozinho) e então `api` (porta 8080) e `worker` (métricas em
+`:9090/metrics`). Lembre-se de trocar os valores de exemplo de
+`JWT_SECRET`/`JWT_REFRESH_SECRET` no `docker-compose.yml` por segredos
+reais antes de subir em qualquer ambiente compartilhado — os valores
+comentados no arquivo são só para dev local.
+
+Para rodar múltiplos workers em paralelo (Fase 4 — "múltiplos workers"):
+
+```bash
+docker compose up --build --scale worker=3
+```
+
+O asynq distribui as tasks do Redis entre as 3 réplicas automaticamente,
+sem nenhuma configuração extra. Para Kubernetes, ver
+[deployments/](deployments/) (manifests de referência com
+`worker-deployment.yaml` já configurado com `replicas: 3`).
+
+Legendas automáticas e marca d'água **não vêm habilitadas** na imagem
+Docker padrão do worker (exigiriam empacotar whisper.cpp + um modelo de
+alguns GB, ou um PNG específico da sua marca, na imagem genérica) — monte
+os arquivos via volume e configure `WHISPER_PATH`/`WHISPER_MODEL_PATH`/
+`WATERMARK_PATH` no serviço `worker` do `docker-compose.yml` (comentado
+lá com um exemplo) se forem usadas.
 
 ## Variáveis de ambiente
 
@@ -225,10 +260,10 @@ Callback único para os dois provedores (o `state` assinado carrega qual deles).
   ```
 - **202**: `{ "job_id", "status": "pendente" }`
 - **400** `corpo_invalido` · **403** `cota_excedida` · **409** `corte_duplicado` · **429** `limite_de_cortes_excedido`
-- **422** `formato_invalido` / `intervalo_invalido` / `duracao_excede_limite` / `url_invalida` / `video_indisponivel` / `fim_alem_da_duracao` / `recurso_nao_disponivel` (legendas/marca d'água — Fase 4)
+- **422** `formato_invalido` / `intervalo_invalido` / `duracao_excede_limite` / `url_invalida` / `video_indisponivel` / `fim_alem_da_duracao` / `legendas_nao_configuradas` (falta `WHISPER_MODEL_PATH` no ambiente) / `marca_dagua_nao_configurada` (falta `WATERMARK_PATH`)
 
 #### `GET /cortes?status=&pagina=&por_pagina=` 🔒
-- **200**: `{ "itens": [...], "pagina", "por_pagina", "total" }`
+- **200**: `{ "itens": [...], "pagina", "por_pagina", "total" }`. Cada item traz `thumbnail_url` e, quando `com_legenda=true` e o corte está `concluido`, `legenda_url` (URL assinada do `.srt`, 15 min) — ambos ausentes (`omitempty`) até lá.
 
 #### `GET /cortes/{id}` 🔒
 - **200**: item com `status`/`progresso` atuais · **404** `corte_nao_encontrado`
@@ -247,13 +282,29 @@ manda headers customizados).
 #### `DELETE /cortes/{id}` 🔒
 - **204** · **404** `corte_nao_encontrado`
 
+### Billing (infraestrutura de plano, sem gateway de pagamento — ver [Limitações conhecidas](#limitações-conhecidas))
+
+#### `GET /billing/plano` 🔒
+- **200**: `{ "plano": "free"|"pro", "cota_mensal", "cota_usada" }`
+
+#### `POST /billing/upgrade` 🔒
+- **Body**: `{ "plano": "pro" }`
+- **200**: `{ "plano", "cota_mensal" }` · **422** `plano_invalido`
+
 ### Operacional
 
 #### `GET /health`
 `{ "status": "ok"|"degradado", "checks": {"database","redis","storage"} }` — **200** ou **503**
 
-#### `GET /metrics`
-Métricas Prometheus (`http_requests_total`, `http_request_duration_seconds`).
+#### `GET /metrics` (API, porta `PORT`)
+Métricas Prometheus HTTP (`http_requests_total`, `http_request_duration_seconds`).
+
+#### `GET /metrics` (worker, porta `WORKER_METRICS_PORT`, padrão `9090`)
+Métricas do pipeline: `cortes_processados_total{status}`,
+`corte_processamento_duracao_segundos`,
+`corte_etapa_duracao_segundos{etapa="download"|"encode"|"legenda"|"upload"}`.
+Processo HTTP separado do da API — rode `curl http://localhost:9090/metrics`
+com o worker de pé para conferir.
 
 ## Testes
 
@@ -262,7 +313,7 @@ go test ./...                        # unitários (auth, validações, parser de
 go test -tags=integration ./...      # + integração com testcontainers-go (exige Docker)
 ```
 
-Cobertura nova da Fase 2: hash/verificação de senha (bcrypt), geração e
+Cobertura da Fase 2: hash/verificação de senha (bcrypt), geração e
 validação de JWT (incluindo expiração e segredo incorreto), assinatura e
 verificação do `state` do OAuth (incluindo adulteração). Um teste
 automatizado do fluxo OAuth completo (troca de código real com
@@ -270,14 +321,27 @@ Google/Twitch) não faz sentido em CI — exigiria credenciais reais e um
 navegador; a interface `auth.Provider` existe justamente para permitir
 mocká-la em testes de handler no futuro, se necessário.
 
+Cobertura da Fase 4: escape de caminho para o filtro `subtitles` do ffmpeg
+(o caso que mais quebra silenciosamente — letra de unidade do Windows
+colidindo com o separador do filtro), posicionamento do overlay da marca
+d'água, e testes de integração (`-tags=integration`) para
+`ResetarCotasVencidas`/`ListarExpirados`/`DeletarComoSistema`/`AtualizarPlano`
+contra um Postgres real. Não há teste automatizado de uma transcrição real
+via whisper.cpp — exigiria o binário + um modelo de vários MB disponíveis
+no ambiente de CI, então a integração é validada manualmente (a mesma
+lógica de "documentar em vez de instalar automaticamente" usada para
+ffmpeg/yt-dlp/Postgres neste projeto).
+
 ## Limitações conhecidas
 
 - Incremento de cota (`cota_usada`) não é atômico com a criação do corte (duas escritas separadas) — ver comentário em `internal/handlers/cortes.go`.
-- Sem reset mensal automático de `cota_usada` (fica para um job periódico na Fase 4).
-- `com_legenda`/`com_marca_dagua` são recusados com `422` (Fase 4) em vez de silenciosamente ignorados — e por isso nem aparecem no formulário do frontend.
+- **Billing sem gateway de pagamento real**: `POST /billing/upgrade` troca o plano direto, sem Stripe/Mercado Pago/etc. — decisão tomada explicitamente com o usuário (não há como testar uma integração de pagamento ponta a ponta neste ambiente). É o ponto de entrada pronto pra plugar um gateway de verdade depois (ver comentário em `internal/handlers/billing.go`); até lá, não use isso para cobrar ninguém de verdade.
+- Legendas automáticas dependem de whisper.cpp instalado separadamente (não empacotado na imagem Docker padrão do worker) — sem `WHISPER_MODEL_PATH`, `com_legenda=true` é recusado com `422`, não falha silenciosamente.
+- O progresso (SSE/polling) "reinicia" visualmente de 0% a 100% durante o burn-in da legenda, depois de já ter chegado a 100% no encode principal — são duas passadas de ffmpeg reportando progresso cada uma da própria passada, não uma única barra ponderada entre as duas.
 - Sem "logout de todos os dispositivos" (só revoga o refresh token informado).
 - Frontend sem testes automatizados (Vitest/Testing Library) — ver `web/README.md`.
 - Reenquadramento manual do crop vertical/quadrado (mover o foco do corte) ainda não existe no frontend — o crop é sempre centralizado (aplicado no worker, ver `internal/services/ffmpeg.go`).
+- Manifests em `deployments/` não foram testados contra um cluster Kubernetes real (nenhum disponível neste ambiente) — ver `deployments/README.md`.
 
 ## Avisos legais e de privacidade
 
@@ -293,4 +357,13 @@ mocká-la em testes de handler no futuro, se necessário.
 
 ## Roadmap
 
-- **Fase 4**: Legendas automáticas (Whisper), marca d'água, reenquadramento manual do crop no frontend, múltiplos workers, exclusão de conta (LGPD), reset mensal de cota via cron, limpeza automática de clipes expirados, planos/billing, testes automatizados de frontend.
+As quatro fases do escopo original estão implementadas. O que ficou de
+fora, listado nas [Limitações conhecidas](#limitações-conhecidas) acima,
+como próximos passos honestos (não fingir que estão prontos):
+
+- Integração real de pagamento (Stripe/Mercado Pago) por trás de `/billing`.
+- Reenquadramento manual do crop (vertical/quadrado) no frontend — hoje sempre centralizado.
+- Exclusão de conta/dados (LGPD) — hoje não há endpoint para isso.
+- Testes automatizados de frontend (Vitest/Testing Library).
+- Progresso ponderado entre as duas passadas de encode quando há legenda (hoje reinicia visualmente na segunda passada).
+- Validar os manifests de `deployments/` contra um cluster Kubernetes real.

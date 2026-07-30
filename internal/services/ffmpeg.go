@@ -40,12 +40,18 @@ type OpcoesCorte struct {
 	Preciso         bool   // false = stream copy (rápido, sem filtros); true = reencode
 	Preset          string // ex.: "fast", "medium" (libx264 -preset)
 	CRF             int    // qualidade libx264 (menor = melhor qualidade, maior arquivo)
+
+	// Marca d'água (Fase 4): aplicada na mesma passada do corte/crop,
+	// diferente da legenda (que só pode acontecer numa segunda passada,
+	// depois de transcrever o clipe já cortado — ver QueimarLegenda).
+	MarcaDaguaPath    string // vazio = sem marca d'água
+	MarcaDaguaPosicao string // "top-left" | "top-right" | "bottom-left" | "bottom-right"
 }
 
 // filtroDeVideo retorna o -vf apropriado para cada formato de saída.
 // Vertical e quadrado sempre cortam (crop) a partir do centro do frame
-// original antes de escalar — reenquadramento manual fica para a Fase 3
-// (frontend permitirá ao usuário mover o foco do crop).
+// original antes de escalar — reenquadramento manual pelo usuário ainda
+// não existe no frontend (ver limitações conhecidas no README).
 func filtroDeVideo(formato models.FormatoSaida) (string, error) {
 	switch formato {
 	case models.FormatoHorizontal:
@@ -59,17 +65,51 @@ func filtroDeVideo(formato models.FormatoSaida) (string, error) {
 	}
 }
 
+// posicaoOverlay converte um nome de posição amigável na expressão x:y que
+// o filtro `overlay` do ffmpeg entende, com uma margem de 10px da borda.
+func posicaoOverlay(posicao string) string {
+	switch posicao {
+	case "top-left":
+		return "10:10"
+	case "top-right":
+		return "main_w-overlay_w-10:10"
+	case "bottom-left":
+		return "10:main_h-overlay_h-10"
+	case "bottom-right", "":
+		return "main_w-overlay_w-10:main_h-overlay_h-10"
+	default:
+		return "main_w-overlay_w-10:main_h-overlay_h-10"
+	}
+}
+
 // Cortar executa o ffmpeg. Modo rápido (Preciso=false) só é permitido para
-// horizontal, já que stream copy não pode aplicar crop/scale — essa regra é
-// validada na camada de handler (ver internal/handlers/cortes.go).
+// horizontal sem marca d'água, já que stream copy não pode aplicar
+// crop/scale/overlay — essa regra é validada em internal/handlers/cortes.go.
 func (s *FFmpegService) Cortar(ctx context.Context, opts OpcoesCorte, onProgresso ProgressoFunc) error {
-	args := []string{"-y", "-i", opts.InputPath, "-t", strconv.Itoa(opts.DuracaoSegundos)}
+	temMarcaDagua := opts.Preciso && opts.MarcaDaguaPath != ""
+
+	args := []string{"-y", "-i", opts.InputPath}
+	if temMarcaDagua {
+		args = append(args, "-i", opts.MarcaDaguaPath)
+	}
+	args = append(args, "-t", strconv.Itoa(opts.DuracaoSegundos))
 
 	if opts.Preciso {
-		filtro, err := filtroDeVideo(opts.Formato)
+		filtroVideo, err := filtroDeVideo(opts.Formato)
 		if err != nil {
 			return err
 		}
+
+		if temMarcaDagua {
+			// filter_complex (em vez de -vf simples) porque overlay
+			// combina dois inputs: o vídeo já cortado/escalado e o PNG da
+			// marca d'água.
+			filterComplex := fmt.Sprintf("[0:v]%s[base];[base][1:v]overlay=%s[saida]", filtroVideo, posicaoOverlay(opts.MarcaDaguaPosicao))
+			args = append(args, "-filter_complex", filterComplex, "-map", "[saida]", "-map", "0:a?")
+		} else {
+			args = append(args, "-vf", filtroVideo)
+		}
+
 		preset := opts.Preset
 		if preset == "" {
 			preset = "fast"
@@ -79,7 +119,6 @@ func (s *FFmpegService) Cortar(ctx context.Context, opts OpcoesCorte, onProgress
 			crf = 23
 		}
 		args = append(args,
-			"-vf", filtro,
 			"-c:v", "libx264", "-preset", preset, "-crf", strconv.Itoa(crf),
 			"-c:a", "aac", "-b:a", "128k",
 			"-movflags", "+faststart",
@@ -88,10 +127,34 @@ func (s *FFmpegService) Cortar(ctx context.Context, opts OpcoesCorte, onProgress
 		args = append(args, "-c", "copy")
 	}
 
+	return s.rodar(ctx, args, opts.OutputPath, opts.DuracaoSegundos, onProgresso)
+}
+
+// QueimarLegenda reencoda o clipe já cortado gravando (burn-in) o .srt
+// transcrito diretamente nos frames — é uma segunda passada porque só dá
+// pra transcrever depois que o clipe final (já cortado) existe. Reusa o
+// mesmo áudio do input (-c:a copy: a trilha não muda, só o vídeo).
+func (s *FFmpegService) QueimarLegenda(ctx context.Context, inputPath, srtPath, outputPath string, duracaoSegundos int, onProgresso ProgressoFunc) error {
+	filtro := "subtitles=" + EscaparCaminhoParaFiltroSubtitles(srtPath)
+	args := []string{
+		"-y", "-i", inputPath,
+		"-vf", filtro,
+		"-c:v", "libx264", "-preset", "fast", "-crf", "23",
+		"-c:a", "copy",
+		"-movflags", "+faststart",
+	}
+	return s.rodar(ctx, args, outputPath, duracaoSegundos, onProgresso)
+}
+
+// rodar centraliza a execução do ffmpeg com -progress pipe:1 + captura de
+// stderr para log de erro — usado tanto por Cortar quanto por QueimarLegenda.
+// outputPath é recebido separado (em vez de já embutido em args) para não
+// depender da convenção implícita "o último elemento do slice é a saída".
+func (s *FFmpegService) rodar(ctx context.Context, args []string, outputPath string, duracaoSegundos int, onProgresso ProgressoFunc) error {
 	// -progress pipe:1 faz o ffmpeg emitir "chave=valor" em stdout a cada
 	// frame processado, sem precisar fazer parsing frágil da barra de
 	// progresso humana que normalmente vai para stderr.
-	args = append(args, "-progress", "pipe:1", "-nostats", opts.OutputPath)
+	args = append(args, "-progress", "pipe:1", "-nostats", outputPath)
 
 	cmd := exec.CommandContext(ctx, s.ffmpegPath, args...)
 
@@ -109,7 +172,7 @@ func (s *FFmpegService) Cortar(ctx context.Context, opts OpcoesCorte, onProgress
 	progressoDone := make(chan struct{})
 	go func() {
 		defer close(progressoDone)
-		lerProgressoFFmpeg(stdout, opts.DuracaoSegundos, onProgresso)
+		lerProgressoFFmpeg(stdout, duracaoSegundos, onProgresso)
 	}()
 
 	waitErr := cmd.Wait()

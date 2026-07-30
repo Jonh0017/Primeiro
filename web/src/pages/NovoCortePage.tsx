@@ -24,6 +24,8 @@ export function NovoCortePage() {
   const [inicio, setInicio] = useState(0)
   const [fim, setFim] = useState(30)
   const [formato, setFormato] = useState<Formato>('horizontal')
+  const [comLegenda, setComLegenda] = useState(false)
+  const [comMarcaDagua, setComMarcaDagua] = useState(false)
   const playerRef = useRef<PlayerHandle>(null)
 
   const buscarInfo = useMutation({
@@ -57,8 +59,8 @@ export function NovoCortePage() {
       inicio,
       fim,
       formato,
-      com_legenda: false,
-      com_marca_dagua: false,
+      com_legenda: comLegenda,
+      com_marca_dagua: comMarcaDagua,
     })
   }
 
@@ -133,6 +135,21 @@ export function NovoCortePage() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="flex flex-col gap-2 text-sm">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={comLegenda} onChange={(e) => setComLegenda(e.target.checked)} />
+              Gerar legendas automáticas (queimadas no vídeo)
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={comMarcaDagua} onChange={(e) => setComMarcaDagua(e.target.checked)} />
+              Aplicar marca d'água
+            </label>
+            <p className="text-xs text-neutral-500">
+              Esses dois recursos dependem de configuração no servidor — se não estiverem disponíveis, a criação do
+              corte retorna um erro explicando o que falta.
+            </p>
           </div>
 
           {criar.isError && (

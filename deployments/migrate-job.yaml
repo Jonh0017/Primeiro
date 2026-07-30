@@ -1,0 +1,19 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cortes-live-migrate
+  namespace: cortes-live
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: ghcr.io/seu-usuario/cortes-live-api:latest
+          command: ["/app/migrate", "up"]
+          envFrom:
+            - configMapRef:
+                name: cortes-live-config
+            - secretRef:
+                name: cortes-live-secrets

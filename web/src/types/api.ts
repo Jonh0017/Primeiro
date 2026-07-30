@@ -41,6 +41,7 @@ export interface Corte {
   progresso: number
   mensagem_erro?: string
   thumbnail_url?: string
+  legenda_url?: string
   download_url?: string
   tamanho_bytes?: number
   tempo_processamento_ms?: number

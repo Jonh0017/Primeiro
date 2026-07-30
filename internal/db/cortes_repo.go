@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"cortes-live/internal/models"
 
@@ -57,7 +58,7 @@ var corteColunas = `
 	id, usuario_id, video_url, plataforma, titulo_original,
 	inicio_segundos, fim_segundos, duracao_segundos, formato,
 	com_legenda, com_marca_dagua, status, progresso, mensagem_erro,
-	url_video_final, url_thumbnail, tamanho_bytes, tempo_processamento_ms,
+	url_video_final, url_thumbnail, url_legenda, tamanho_bytes, tempo_processamento_ms,
 	criado_em, atualizado_em, concluido_em`
 
 func scanCorte(row pgx.Row) (*models.Corte, error) {
@@ -66,7 +67,7 @@ func scanCorte(row pgx.Row) (*models.Corte, error) {
 		&c.ID, &c.UsuarioID, &c.VideoURL, &c.Plataforma, &c.TituloOriginal,
 		&c.InicioSegundos, &c.FimSegundos, &c.DuracaoSegundos, &c.Formato,
 		&c.ComLegenda, &c.ComMarcaDagua, &c.Status, &c.Progresso, &c.MensagemErro,
-		&c.URLVideoFinal, &c.URLThumbnail, &c.TamanhoBytes, &c.TempoProcessamentoMs,
+		&c.URLVideoFinal, &c.URLThumbnail, &c.URLLegenda, &c.TamanhoBytes, &c.TempoProcessamentoMs,
 		&c.CriadoEm, &c.AtualizadoEm, &c.ConcluidoEm,
 	)
 	if err != nil {
@@ -169,13 +170,14 @@ func (r *CortesRepository) AtualizarStatus(ctx context.Context, id uuid.UUID, st
 }
 
 // AtualizarResultado marca o corte como concluído com os artefatos finais.
-func (r *CortesRepository) AtualizarResultado(ctx context.Context, id uuid.UUID, urlVideo, urlThumbnail string, tamanhoBytes, tempoProcessamentoMs int64) error {
+// urlLegenda é opcional (nil quando com_legenda=false ou não configurado).
+func (r *CortesRepository) AtualizarResultado(ctx context.Context, id uuid.UUID, urlVideo, urlThumbnail string, urlLegenda *string, tamanhoBytes, tempoProcessamentoMs int64) error {
 	const q = `
 		UPDATE cortes
-		SET status = $2, progresso = 100, url_video_final = $3, url_thumbnail = $4,
-		    tamanho_bytes = $5, tempo_processamento_ms = $6, concluido_em = now(), atualizado_em = now()
+		SET status = $2, progresso = 100, url_video_final = $3, url_thumbnail = $4, url_legenda = $5,
+		    tamanho_bytes = $6, tempo_processamento_ms = $7, concluido_em = now(), atualizado_em = now()
 		WHERE id = $1`
-	ct, err := r.pool.Exec(ctx, q, id, models.StatusConcluido, urlVideo, urlThumbnail, tamanhoBytes, tempoProcessamentoMs)
+	ct, err := r.pool.Exec(ctx, q, id, models.StatusConcluido, urlVideo, urlThumbnail, urlLegenda, tamanhoBytes, tempoProcessamentoMs)
 	if err != nil {
 		return fmt.Errorf("db: atualizar resultado do corte: %w", err)
 	}
@@ -196,6 +198,41 @@ func (r *CortesRepository) Deletar(ctx context.Context, id, usuarioID uuid.UUID)
 	}
 	if ct.RowsAffected() == 0 {
 		return ErrNaoEncontrado
+	}
+	return nil
+}
+
+// ListarExpirados retorna cortes finalizados (concluído ou erro) criados
+// antes de `antesDe` — usado pela limpeza periódica (Fase 4) para liberar
+// storage de clipes velhos. Não filtra por usuário: é uma operação de
+// manutenção do sistema, não uma consulta feita em nome de alguém.
+func (r *CortesRepository) ListarExpirados(ctx context.Context, antesDe time.Time) ([]models.Corte, error) {
+	q := fmt.Sprintf(`
+		SELECT %s FROM cortes
+		WHERE status IN ('concluido', 'erro') AND criado_em < $1`, corteColunas)
+
+	rows, err := r.pool.Query(ctx, q, antesDe)
+	if err != nil {
+		return nil, fmt.Errorf("db: listar cortes expirados: %w", err)
+	}
+	defer rows.Close()
+
+	var itens []models.Corte
+	for rows.Next() {
+		c, err := scanCorte(rows)
+		if err != nil {
+			return nil, fmt.Errorf("db: escanear corte expirado: %w", err)
+		}
+		itens = append(itens, *c)
+	}
+	return itens, rows.Err()
+}
+
+// DeletarComoSistema remove um corte sem filtrar por dono — uso exclusivo
+// da limpeza periódica (mesma justificativa de BuscarPorIDInterno).
+func (r *CortesRepository) DeletarComoSistema(ctx context.Context, id uuid.UUID) error {
+	if _, err := r.pool.Exec(ctx, `DELETE FROM cortes WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("db: deletar corte (sistema): %w", err)
 	}
 	return nil
 }

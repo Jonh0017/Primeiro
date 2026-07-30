@@ -26,8 +26,10 @@ type CortesHandler struct {
 	usuariosRepo       *db.UsuariosRepository
 	queueClient        *queue.Client
 	downloadSvc        *services.DownloadService
+	subtitleSvc        *services.SubtitleService // só usado aqui para checar Configurado() antes de enfileirar
 	storage            services.Storage
 	pool               *pgxpool.Pool // usado só pelo SSE (LISTEN/NOTIFY) — ver cortes_stream.go
+	watermarkPath      string        // vazio = marca d'água não configurada no ambiente
 	maxDuracaoSegundos int
 	jobTimeout         time.Duration
 	logger             *slog.Logger
@@ -38,8 +40,10 @@ func NewCortesHandler(
 	usuariosRepo *db.UsuariosRepository,
 	queueClient *queue.Client,
 	downloadSvc *services.DownloadService,
+	subtitleSvc *services.SubtitleService,
 	storage services.Storage,
 	pool *pgxpool.Pool,
+	watermarkPath string,
 	maxDuracaoSegundos int,
 	jobTimeout time.Duration,
 	logger *slog.Logger,
@@ -49,8 +53,10 @@ func NewCortesHandler(
 		usuariosRepo:       usuariosRepo,
 		queueClient:        queueClient,
 		downloadSvc:        downloadSvc,
+		subtitleSvc:        subtitleSvc,
 		storage:            storage,
 		pool:               pool,
+		watermarkPath:      watermarkPath,
 		maxDuracaoSegundos: maxDuracaoSegundos,
 		jobTimeout:         jobTimeout,
 		logger:             logger,
@@ -99,13 +105,18 @@ func (h *CortesHandler) Criar(w http.ResponseWriter, r *http.Request) {
 			"a duração do corte excede o limite permitido pelo seu plano")
 		return
 	}
-	// Legendas e marca d'água são features da Fase 4. Recusamos
-	// explicitamente em vez de aceitar e ignorar silenciosamente — um 202
-	// "de sucesso" que nunca aplica o que foi pedido seria pior do que um
-	// 422 claro.
-	if req.ComLegenda || req.ComMarcaDagua {
-		respond.Erro(w, http.StatusUnprocessableEntity, "recurso_nao_disponivel",
-			"legendas automáticas e marca d'água ainda não estão disponíveis nesta versão (previstas para a Fase 4)")
+	// Legendas/marca d'água dependem de binários e arquivos configurados
+	// no ambiente (whisper.cpp+modelo, PNG da marca d'água). Recusar aqui
+	// (422, antes de enfileirar) é melhor do que deixar o job falhar
+	// minutos depois no worker por falta de configuração.
+	if req.ComLegenda && !h.subtitleSvc.Configurado() {
+		respond.Erro(w, http.StatusUnprocessableEntity, "legendas_nao_configuradas",
+			"legendas automáticas não estão configuradas neste ambiente (falta WHISPER_MODEL_PATH)")
+		return
+	}
+	if req.ComMarcaDagua && h.watermarkPath == "" {
+		respond.Erro(w, http.StatusUnprocessableEntity, "marca_dagua_nao_configurada",
+			"marca d'água não está configurada neste ambiente (falta WATERMARK_PATH)")
 		return
 	}
 
@@ -152,8 +163,8 @@ func (h *CortesHandler) Criar(w http.ResponseWriter, r *http.Request) {
 		FimSegundos:     req.Fim,
 		DuracaoSegundos: duracao,
 		Formato:         formato,
-		ComLegenda:      false,
-		ComMarcaDagua:   false,
+		ComLegenda:      req.ComLegenda,
+		ComMarcaDagua:   req.ComMarcaDagua,
 		Status:          models.StatusPendente,
 		Progresso:       0,
 	}

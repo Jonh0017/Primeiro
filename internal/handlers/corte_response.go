@@ -26,6 +26,7 @@ type corteResponse struct {
 	Progresso            int        `json:"progresso"`
 	MensagemErro         *string    `json:"mensagem_erro,omitempty"`
 	ThumbnailURL         *string    `json:"thumbnail_url,omitempty"`
+	LegendaURL           *string    `json:"legenda_url,omitempty"`
 	DownloadURL          *string    `json:"download_url,omitempty"`
 	TamanhoBytes         *int64     `json:"tamanho_bytes,omitempty"`
 	TempoProcessamentoMs *int64     `json:"tempo_processamento_ms,omitempty"`
@@ -74,6 +75,11 @@ func (h *CortesHandler) paraResposta(ctx context.Context, c *models.Corte) corte
 		if c.URLThumbnail != nil {
 			if thumbURL, err := h.storage.PresignedURL(ctx, *c.URLThumbnail, 15*time.Minute); err == nil {
 				resp.ThumbnailURL = &thumbURL
+			}
+		}
+		if c.URLLegenda != nil {
+			if legendaURL, err := h.storage.PresignedURL(ctx, *c.URLLegenda, 15*time.Minute); err == nil {
+				resp.LegendaURL = &legendaURL
 			}
 		}
 	}

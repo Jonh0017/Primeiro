@@ -66,3 +66,17 @@ func TestLerProgressoFFmpeg_IgnoraCallbackNulo(t *testing.T) {
 		lerProgressoFFmpeg(strings.NewReader("out_time_us=1000000\n"), 10, nil)
 	})
 }
+
+func TestPosicaoOverlay(t *testing.T) {
+	casos := map[string]string{
+		"top-left":      "10:10",
+		"top-right":     "main_w-overlay_w-10:10",
+		"bottom-left":   "10:main_h-overlay_h-10",
+		"bottom-right":  "main_w-overlay_w-10:main_h-overlay_h-10",
+		"":              "main_w-overlay_w-10:main_h-overlay_h-10", // default
+		"desconhecida!": "main_w-overlay_w-10:main_h-overlay_h-10", // default
+	}
+	for posicao, esperado := range casos {
+		assert.Equal(t, esperado, posicaoOverlay(posicao), "posicao=%q", posicao)
+	}
+}

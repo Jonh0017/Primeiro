@@ -87,12 +87,17 @@ func main() {
 	// refresh tokens em si (esses são opacos — ver internal/auth/refresh.go).
 	// Usar um segredo diferente do JWT_SECRET (que assina os access tokens)
 	// limita o dano se um dos dois vazar.
+	// subtitleSvc só é usado aqui pra checar Configurado() antes de
+	// enfileirar um corte com legendas — quem de fato transcreve é o worker.
+	subtitleSvc := services.NewSubtitleService(cfg.FFmpegPath, cfg.WhisperPath, cfg.WhisperModelPath, logger)
+
 	authHandler := handlers.NewAuthHandler(usuariosRepo, refreshRepo, jwtSvc, cfg.JWTRefreshTTL, []byte(cfg.JWTRefreshSecret), cfg.FrontendURL, googleProvider, twitchProvider, logger)
-	cortesHandler := handlers.NewCortesHandler(cortesRepo, usuariosRepo, queueClient, downloadSvc, storage, pool, cfg.MaxCorteDuracaoSegundos, cfg.JobTimeout, logger)
+	cortesHandler := handlers.NewCortesHandler(cortesRepo, usuariosRepo, queueClient, downloadSvc, subtitleSvc, storage, pool, cfg.WatermarkPath, cfg.MaxCorteDuracaoSegundos, cfg.JobTimeout, logger)
 	videosHandler := handlers.NewVideosHandler(downloadSvc, logger)
 	healthHandler := handlers.NewHealthHandler(pool, redisClient, storage)
+	billingHandler := handlers.NewBillingHandler(usuariosRepo, logger)
 
-	router := handlers.NewRouter(cortesHandler, videosHandler, healthHandler, authHandler, jwtSvc, redisClient, cfg.RateLimitCortesPorHora, cfg.CORSAllowedOrigins, logger)
+	router := handlers.NewRouter(cortesHandler, videosHandler, healthHandler, authHandler, billingHandler, jwtSvc, redisClient, cfg.RateLimitCortesPorHora, cfg.CORSAllowedOrigins, logger)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

@@ -58,12 +58,22 @@ export function CorteDetalhePage() {
       )}
 
       {corte.status === 'concluido' && (
-        <a
-          href={urlDownload(corte.id)}
-          className="bg-brand-600 hover:bg-brand-700 mt-6 inline-block rounded-md px-6 py-2 font-medium text-white"
-        >
-          Baixar vídeo
-        </a>
+        <div className="mt-6 flex gap-3">
+          <a
+            href={urlDownload(corte.id)}
+            className="bg-brand-600 hover:bg-brand-700 inline-block rounded-md px-6 py-2 font-medium text-white"
+          >
+            Baixar vídeo
+          </a>
+          {corte.legenda_url && (
+            <a
+              href={corte.legenda_url}
+              className="inline-block rounded-md border border-neutral-300 px-6 py-2 font-medium dark:border-neutral-700"
+            >
+              Baixar legenda (.srt)
+            </a>
+          )}
+        </div>
       )}
     </div>
   )

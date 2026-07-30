@@ -27,8 +27,10 @@ function Test-Porta {
 
 Write-Host "== Binarios (PATH) ==" -ForegroundColor Cyan
 Test-Binario -Nome "go"      -SugestaoInstalacao "winget install GoLang.Go"
+Test-Binario -Nome "node"    -SugestaoInstalacao "winget install OpenJS.NodeJS.LTS (so precisa p/ rodar o frontend em web/)"
 Test-Binario -Nome "ffmpeg"  -SugestaoInstalacao "winget install Gyan.FFmpeg"
 Test-Binario -Nome "yt-dlp"  -SugestaoInstalacao "winget install yt-dlp.yt-dlp"
+Test-Binario -Nome "whisper-cli" -SugestaoInstalacao "opcional, so p/ legendas automaticas: https://github.com/ggml-org/whisper.cpp"
 
 Write-Host ""
 Write-Host "== Infraestrutura (portas TCP) ==" -ForegroundColor Cyan

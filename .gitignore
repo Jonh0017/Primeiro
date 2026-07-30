@@ -1,5 +1,6 @@
 # Segredos locais
 .env
+deployments/secret.yaml
 
 # Binários compilados
 /bin/

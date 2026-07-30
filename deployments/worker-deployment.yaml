@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cortes-live-worker
+  namespace: cortes-live
+spec:
+  # "Múltiplos workers" (Fase 4): o asynq consome do Redis de forma
+  # distribuída, então basta escalar as réplicas — nenhuma coordenação
+  # extra é necessária no código para rodar N workers em paralelo.
+  replicas: 3
+  selector:
+    matchLabels:
+      app: cortes-live-worker
+  template:
+    metadata:
+      labels:
+        app: cortes-live-worker
+    spec:
+      containers:
+        - name: worker
+          image: ghcr.io/seu-usuario/cortes-live-worker:latest
+          ports:
+            - containerPort: 9090 # /metrics
+          envFrom:
+            - configMapRef:
+                name: cortes-live-config
+            - secretRef:
+                name: cortes-live-secrets
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: 9090
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          # yt-dlp + ffmpeg são pesados em CPU/memória — cada pod processa
+          # até WORKER_CONCURRENCY jobs em paralelo (ver ConfigMap), então
+          # os limits aqui devem ser dimensionados junto com esse valor.
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+          # Descomente para habilitar legendas/marca d'água — precisam dos
+          # arquivos (binário+modelo do whisper.cpp, PNG do logo) presentes
+          # no filesystem do pod; o jeito mais simples é um volume só-leitura
+          # (ConfigMap/Secret binário, PVC ou initContainer que baixa os
+          # arquivos), montado e apontado pelas envs comentadas no ConfigMap.
+          # volumeMounts:
+          #   - name: whisper-model
+          #     mountPath: /opt/whisper
+          #     readOnly: true
+          #   - name: marca-dagua
+          #     mountPath: /opt/marca-dagua
+          #     readOnly: true
+      # volumes:
+      #   - name: whisper-model
+      #     persistentVolumeClaim:
+      #       claimName: whisper-model-pvc
+      #   - name: marca-dagua
+      #     configMap:
+      #       name: marca-dagua-png

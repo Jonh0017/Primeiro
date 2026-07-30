@@ -63,9 +63,25 @@ type Config struct {
 	RateLimitCortesPorHora  int
 
 	// Binários externos invocados via os/exec
-	FFmpegPath   string
-	YtDlpPath    string
-	WhisperModel string
+	FFmpegPath       string
+	YtDlpPath        string
+	WhisperPath      string // binário do whisper.cpp (ex.: whisper-cli.exe)
+	WhisperModel     string // nome do modelo (informativo/logs)
+	WhisperModelPath string // caminho do arquivo do modelo (ex.: ggml-base.bin)
+
+	// Marca d'água (Fase 4): se WatermarkPath estiver vazio, com_marca_dagua
+	// é recusado na criação do corte (ver internal/handlers/cortes.go) em
+	// vez de silenciosamente processar sem marca d'água.
+	WatermarkPath    string
+	WatermarkPosicao string // "top-left" | "top-right" | "bottom-left" | "bottom-right"
+
+	// Limpeza periódica (Fase 4) — ver internal/services/limpeza.go
+	RetencaoDiasClipes   int
+	CleanupIntervalHours int
+
+	// Porta HTTP do worker só para expor /health e /metrics (Fase 4) —
+	// a API já expõe as suas próprias em cfg.Port.
+	WorkerMetricsPort string
 }
 
 // Load lê o .env (se existir; em produção as env vars reais prevalecem) e
@@ -97,9 +113,16 @@ func Load() (*Config, error) {
 		MinioSecretKey: os.Getenv("MINIO_SECRET_KEY"),
 		MinioBucket:    getEnvDefault("MINIO_BUCKET", "cortes-live"),
 
-		FFmpegPath:   getEnvDefault("FFMPEG_PATH", "ffmpeg"),
-		YtDlpPath:    getEnvDefault("YTDLP_PATH", "yt-dlp"),
-		WhisperModel: getEnvDefault("WHISPER_MODEL", "base"),
+		FFmpegPath:       getEnvDefault("FFMPEG_PATH", "ffmpeg"),
+		YtDlpPath:        getEnvDefault("YTDLP_PATH", "yt-dlp"),
+		WhisperPath:      getEnvDefault("WHISPER_PATH", "whisper-cli"),
+		WhisperModel:     getEnvDefault("WHISPER_MODEL", "base"),
+		WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH"),
+
+		WatermarkPath:    os.Getenv("WATERMARK_PATH"),
+		WatermarkPosicao: getEnvDefault("WATERMARK_POSICAO", "bottom-right"),
+
+		WorkerMetricsPort: getEnvDefault("WORKER_METRICS_PORT", "9090"),
 	}
 
 	var err error
@@ -114,6 +137,12 @@ func Load() (*Config, error) {
 	}
 	if cfg.RateLimitCortesPorHora, err = strconv.Atoi(getEnvDefault("RATE_LIMIT_CORTES_POR_HORA", "10")); err != nil {
 		return nil, fmt.Errorf("config: RATE_LIMIT_CORTES_POR_HORA inválido: %w", err)
+	}
+	if cfg.RetencaoDiasClipes, err = strconv.Atoi(getEnvDefault("RETENCAO_DIAS_CLIPES", "30")); err != nil {
+		return nil, fmt.Errorf("config: RETENCAO_DIAS_CLIPES inválido: %w", err)
+	}
+	if cfg.CleanupIntervalHours, err = strconv.Atoi(getEnvDefault("CLEANUP_INTERVAL_HOURS", "24")); err != nil {
+		return nil, fmt.Errorf("config: CLEANUP_INTERVAL_HOURS inválido: %w", err)
 	}
 	jobTimeoutSec, err := strconv.Atoi(getEnvDefault("JOB_TIMEOUT_SECONDS", "600"))
 	if err != nil {
